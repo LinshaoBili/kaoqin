@@ -1,15 +1,17 @@
 {
-  "versionCode": 56,
-  "versionName": "0.4.0",
-  "apkUrl": "https://github.com/LinshaoBili/kaoqin/releases/download/v0.4.0/KaoQinStudent-release.apk",
+  "versionCode": 57,
+  "versionName": "0.4.1",
+  "apkUrl": "https://github.com/LinshaoBili/kaoqin/releases/download/v0.4.1/KaoQinStudent-release.apk",
   "sizeBytes": 2123485,
-  "sha256": "7986cd53e0e42b0ffeeb4e54eae315b9f416f2efe0d2ac90d355262257c2cf15",
+  "sha256": "c116a202a1db4e0073bf2e9b4f96052dfcecad064248745f500b083011e9b43d",
   "publishedAt": "2026-12-10",
   "notes": [
-    "新增：上半节「已到 / 迟到」且下半节「缺勤」自动按「早退」统计（请假不受影响）",
-    "新增：复制格式里该学生状态显示为早退，并计入早退名单与早退人数",
-    "优化：统计、计分、导出、记录列表、学生详情统一按早退口径，总学时与人次不变",
-    "优化：学生端与考勤网页版同步更新到本版本"
+    "修复：数据库版本不符时不再静默清库，只在下调版本时才回退重建，升级失败宁可报错也不丢数据",
+    "新增：升级前自动拍一份数据库快照（files/backup/pre-update-旧版本），万一出问题能捞回来",
+    "修复：在线更新的安装包地址固定钉死版本 tag，下一版发布后旧清单不再 404",
+    "优化：操作留痕只保留最近 365 天，启动时自动清理，库不会越用越大",
+    "优化：考勤网页版点名页改成行级刷新并在离开前落盘，连点与滚动不再卡顿",
+    "优化：首页点名状态与界面状态拆分成两份，点名页响应更快"
   ],
   "mandatory": false
 }

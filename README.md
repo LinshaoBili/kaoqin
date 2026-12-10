@@ -5,7 +5,7 @@
 - **包名**：`com.kaoqin.app`
 - **技术栈**：Kotlin · Jetpack Compose · Room · Navigation
 - **最低系统**：Android 12（API 31）
-- **当前版本**：v0.4.0（versionCode 56，考勤端与学生端同号）
+- **当前版本**：v0.4.1（versionCode 57，考勤端与学生端同号）
 
 三端同一套数据模型：考勤端 `app/`、学生端 `student/`、网页版 `docs/`（考勤网页版在 `docs/web/`）。
 版本历史见 [CHANGELOG.md](CHANGELOG.md)。
@@ -81,7 +81,7 @@ app/src/main/java/com/kaoqin/app/
 └── ui/components/ # 通用组件
 student/           # 学生端 APK（只显示考勤码）
 shared/src/        # 两端共用：考勤码生成/解码、绑定容器、更新客户端、扫码
-docs/              # 学生端网页版（docs/）与考勤网页版（docs/web/）
+docs/              # 学生端网页版（docs/）与考勤网页版（docs/web/）；docs/vendor 是内置第三方库（见其 NOTICE.md）
 deliver/           # 交付副本（两端 debug + release）
 build-tools/       # 验证脚本与发布工具（Python）
 offline-repo/      # 离线依赖仓库

@@ -92,6 +92,41 @@
   }
 
   /**
+   * 两半组合后的**整体结论**（按人，与 HalfStatus.combinedStatus 同构）：
+   * 上半节到场（已到/迟到）+ 下半节缺勤 = 早退。请假不参与。
+   */
+  function combinedStatus(first, second) {
+    if (second === 'ABSENT' && (first === 'PRESENT' || first === 'LATE')) return 'EARLY_LEAVE';
+    return first;
+  }
+
+  /**
+   * 记录级派生（**人次口径**）：把「上半节到场 + 下半节缺勤」的下半节记录视为早退。
+   * 返回 recordId → 派生状态（只含发生变化的记录）。
+   *
+   * 配对键必须是 (sessionId, studentId)：统计会传跨会话的全量记录，
+   * 只按 studentId 配对会让同名学生拿到别的课的上半节状态。
+   */
+  function deriveEarlyLeave(records) {
+    var firstOf = {};
+    records.forEach(function (r) {
+      if (r.half === 1) firstOf[r.sessionId + ':' + r.studentId] = r.status;
+    });
+    var out = {};
+    records.forEach(function (r) {
+      if (r.half !== 2 || r.status !== 'ABSENT') return;
+      var f = firstOf[r.sessionId + ':' + r.studentId];
+      if (f === 'PRESENT' || f === 'LATE') out[r.id] = 'EARLY_LEAVE';
+    });
+    return out;
+  }
+
+  /** 记录在统计/展示口径下的状态（未派生 = 原始状态） */
+  function effectiveStatus(r, derived) {
+    return (derived && derived[r.id]) || r.status;
+  }
+
+  /**
    * 半节签到时刻的自动填充（与 HalfTimeRules 同构）：
    * - 只有「到场了」的状态才需要签到时刻（已到/迟到/早退）；
    * - 空着才补 now，老师手填过的保留；
@@ -248,18 +283,20 @@
       SCORE_CATEGORIES.map(function (x) { return x.label + formatNum(w[x.key]) + unit; }).join(' ');
   }
 
-  /** 人次汇总（与 StatsCalculator.AttendanceSummary 同构） */
-  function summarize(records) {
+  /** 人次汇总（与 StatsCalculator.AttendanceSummary 同构）
+   *  derived 非空时按派生状态统计（「已到/迟到 + 下半节缺勤」算早退） */
+  function summarize(records, derived) {
     var s = { total: 0, present: 0, late: 0, earlyLeave: 0, absent: 0, sickLeave: 0, personalLeave: 0, publicLeave: 0 };
     records.forEach(function (r) {
+      var st = effectiveStatus(r, derived);
       s.total++;
-      if (r.status === 'PRESENT') s.present++;
-      else if (r.status === 'LATE') s.late++;
-      else if (r.status === 'EARLY_LEAVE') s.earlyLeave++;
-      else if (r.status === 'ABSENT') s.absent++;
-      else if (r.status === 'SICK_LEAVE') s.sickLeave++;
-      else if (r.status === 'PERSONAL_LEAVE') s.personalLeave++;
-      else if (r.status === 'PUBLIC_LEAVE') s.publicLeave++;
+      if (st === 'PRESENT') s.present++;
+      else if (st === 'LATE') s.late++;
+      else if (st === 'EARLY_LEAVE') s.earlyLeave++;
+      else if (st === 'ABSENT') s.absent++;
+      else if (st === 'SICK_LEAVE') s.sickLeave++;
+      else if (st === 'PERSONAL_LEAVE') s.personalLeave++;
+      else if (st === 'PUBLIC_LEAVE') s.publicLeave++;
     });
     s.leave = s.sickLeave + s.personalLeave + s.publicLeave;
     s.attended = s.present + s.late + s.earlyLeave;
@@ -281,7 +318,7 @@
    * 分数行：按学生聚合 → 计算得分 → 稳定排序（得分降序 → 总人次降序 → 姓名升序）。
    * rows: [{studentId, studentNo, studentName, className, status}]
    */
-  function scoreRows(rows, cfg, nameOf) {
+  function scoreRows(rows, cfg, nameOf, derived) {
     var groups = {}, order = [];
     rows.forEach(function (r) {
       if (!groups[r.studentId]) { groups[r.studentId] = []; order.push(r.studentId); }
@@ -297,7 +334,7 @@
       }
       var studentNo = '';
       for (var j = 0; j < g.length; j++) if (g[j].studentNo) { studentNo = g[j].studentNo; break; }
-      var summary = summarize(g);
+      var summary = summarize(g, derived);
       return {
         studentId: id, name: name || '未知学生', studentNo: studentNo,
         className: first.className || '未知班级',
@@ -686,6 +723,7 @@
     label: label, ruleLabel: ruleLabel, isLeave: isLeave, isAttended: isAttended,
     inheritedStatus: inheritedStatus, resolveSecond: resolveSecond, statusPriority: statusPriority,
     applyToSecond: applyToSecond, markOf: markOf,
+    combinedStatus: combinedStatus, deriveEarlyLeave: deriveEarlyLeave, effectiveStatus: effectiveStatus,
     needsCheckIn: needsCheckIn, autoCheckIn: autoCheckIn,
     STATUS_FILTERS: STATUS_FILTERS, matchesStatusFilter: matchesStatusFilter, filterLabel: filterLabel,
     // 时间与时长

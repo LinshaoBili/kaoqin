@@ -351,15 +351,18 @@
           if (!kw) return true;
           return String(r.studentName || '').toLowerCase().indexOf(kw) >= 0 ||
             String(r.studentNo || '').toLowerCase().indexOf(kw) >= 0;
-        })
-        .sort(function (a, b) {
-          return statusPriority(a.status) - statusPriority(b.status) ||
+        });
+      // 本节内配对：「上半节已到/迟到 + 下半节缺勤」= 早退
+      var early = KQ.deriveEarlyLeave(recs.filter(function (r) { return r.sessionId === s.id; }));
+      rows = rows.sort(function (a, b) {
+          return statusPriority(KQ.effectiveStatus(a, early)) - statusPriority(KQ.effectiveStatus(b, early)) ||
             String(a.studentNo).localeCompare(String(b.studentNo)) || a.half - b.half;
         });
       rows.forEach(function (r) {
         var w = win ? (r.half === 2 ? win[1] : win[0]) : null;
         var dur;
         if (!w) dur = EMPTY;
+        // 时长按**原始**状态判：派生成早退的下半节本人不在，应为 0
         else if (!isAttended(r.status)) dur = '0';
         else dur = String(recordMinutes(r.checkInTime, r.leaveTime, w));
         out.push({
@@ -372,7 +375,7 @@
           studentNo: r.studentNo || EMPTY, name: r.studentName || EMPTY,
           halfLabel: r.half === 2 ? '下半节' : '上半节',
           checkIn: r.checkInTime || EMPTY, checkOut: r.leaveTime || EMPTY,
-          statusLabel: label(r.status), duration: dur, abnormal: r.remark || EMPTY,
+          statusLabel: label(KQ.effectiveStatus(r, early)), duration: dur, abnormal: r.remark || EMPTY,
           // 连堂：只在块标题标一个「连堂」，列结构保持 14 列不变（与考勤端导出一致）
           pairId: s.pairId || 0
         });
@@ -742,8 +745,13 @@
     h += '<div class="list">';
     sessions.forEach(function (s) {
       var recs = sessionRecords(s.id);
+      // 「上半节已到/迟到 + 下半节缺勤」= 早退：列表徽标与统计数据必须同一口径
+      var early = KQ.deriveEarlyLeave(recs);
       var counts = {};
-      recs.forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
+      recs.forEach(function (r) {
+        var st = KQ.effectiveStatus(r, early);
+        counts[st] = (counts[st] || 0) + 1;
+      });
       var attended = (counts.PRESENT || 0) + (counts.LATE || 0) + (counts.EARLY_LEAVE || 0);
       var rate = recs.length ? Math.round(attended / recs.length * 100) : null;
       h += '<div class="item" data-act="openRecord" data-id="' + s.id + '">' +
@@ -767,11 +775,14 @@
   function viewDetail(id) {
     var s = byId(DB.sessions, id);
     if (!s) return '<div class="empty">记录不存在</div>';
-    var recs = sessionRecords(id).sort(function (a, b) {
-      return statusPriority(a.status) - statusPriority(b.status) ||
+    var recs = sessionRecords(id);
+    // 「上半节已到/迟到 + 下半节缺勤」= 早退（只改下半节那条的展示状态）
+    var early = KQ.deriveEarlyLeave(recs);
+    recs = recs.sort(function (a, b) {
+      return statusPriority(KQ.effectiveStatus(a, early)) - statusPriority(KQ.effectiveStatus(b, early)) ||
         String(a.studentNo).localeCompare(String(b.studentNo)) || a.half - b.half;
     });
-    var sum = KQ.summarize(recs);
+    var sum = KQ.summarize(recs, early);
     // 连堂：标出这是两节中的第几节（两节是两条会话，pairId 相同、id 升序即第 1/2 节）
     var pairNote = '';
     if (s.pairId) {
@@ -800,7 +811,7 @@
       h += '<div class="item" data-act="editRecord" data-id="' + r.id + '"><div class="row">' +
         '<div class="grow"><span class="t">' + esc(r.studentName || '—') + '</span>' +
         '<span class="m" style="margin-left:8px">' + esc(r.studentNo || '') + '</span></div>' +
-        badge(r.status) + '</div>' +
+        badge(KQ.effectiveStatus(r, early)) + '</div>' +
         '<div class="m">' + (r.half === 2 ? '下半节' : '上半节') +
         (r.checkInTime ? ' · 签到 ' + esc(r.checkInTime) : '') +
         (r.leaveTime ? ' · 早退 ' + esc(r.leaveTime) : '') +
@@ -834,10 +845,12 @@
       if (!groups[r.studentId]) { groups[r.studentId] = []; order.push(r.studentId); }
       groups[r.studentId].push(r);
     });
+    // 「上半节已到/迟到 + 下半节缺勤」= 早退（人次口径，只改下半节那条）
+    var earlyAll = KQ.deriveEarlyLeave(pack.recs);
     var list = order.map(function (id) {
       var g = groups[id];
       var live = byId(DB.students, id);
-      var s = KQ.summarize(g);
+      var s = KQ.summarize(g, earlyAll);
       var cls = live ? byId(DB.classes, live.classId) : null;
       return {
         id: id,
@@ -857,7 +870,7 @@
       return statSort.asc ? d : -d;
     });
 
-    var total = KQ.summarize(pack.recs);
+    var total = KQ.summarize(pack.recs, earlyAll);
     var h = topbar('统计分析', pack.sessions.length + ' 次课 · ' + total.total + ' 人次') +
       '<div class="card"><div class="seg">' +
       ['today', '7', 'all'].map(function (r) {
@@ -898,6 +911,8 @@
   var scoreSort = { key: 'score', asc: false };
   function scoreResults() {
     var pack = statRows();
+    // 「上半节已到/迟到 + 下半节缺勤」= 早退（人次口径，只改下半节那条）
+    var early = KQ.deriveEarlyLeave(pack.recs);
     var rows = pack.recs.map(function (r) {
       var live = byId(DB.students, r.studentId);
       var cls = live ? byId(DB.classes, live.classId) : null;
@@ -907,7 +922,7 @@
       };
     });
     var cfg = DB.settings.score || KQ.defaultScoreConfig();
-    var out = KQ.scoreRows(rows, cfg, function (id) { var s = byId(DB.students, id); return s ? s.name : ''; });
+    var out = KQ.scoreRows(rows, cfg, function (id) { var s = byId(DB.students, id); return s ? s.name : ''; }, early);
     if (scoreSort.key === 'name') {
       out.sort(function (a, b) { return scoreSort.asc ? String(a.name).localeCompare(b.name) : String(b.name).localeCompare(a.name); });
     } else if (scoreSort.key === 'no') {

@@ -5,20 +5,27 @@
 - **包名**：`com.kaoqin.app`
 - **技术栈**：Kotlin · Jetpack Compose · Room · Navigation
 - **最低系统**：Android 12（API 31）
-- **当前版本**：v0.0.28
+- **当前版本**：v0.4.0（versionCode 56，考勤端与学生端同号）
+
+三端同一套数据模型：考勤端 `app/`、学生端 `student/`、网页版 `docs/`（考勤网页版在 `docs/web/`）。
+版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 
 | 模块 | 说明 |
 |---|---|
 | 点名 | 上下半节分别记录；下半节默认跟随上半节（早退不记录、迟到按已到）；可按当前时间自动选节次，并按「星期几 + 节次」自动匹配上次那节课 |
+| 连堂 | 两节连上一起点名，每节仍分上/下半节，四段（节1上/节1下/节2上/节2下）各自独立；保存时按节拆成两条考勤 |
+| 判定 | 上半节「已到 / 迟到」+ 下半节「缺勤」自动算**早退**（请假不受影响）：复制格式、统计、计分、导出、记录列表同一口径 |
 | 记录 | 按学期 / 班级 / 课程 / 日期筛选，两半节分别查看，支持半节签到·早退时刻 |
 | 统计 | 多维分组（班级 / 课程 / 地点 / 学生），状态多选，时长双口径（节次折算 / 个人跨度），排行与对比图 |
 | 分数 | 固定分值或比例计分，正倒序，导出 CSV |
 | 假条 | 长期与短期请假，精确到分钟，有效期内点名默认不再是缺勤 |
+| 周次 | 教学周次按日期自动递增：这周填第 10 周，下周一自动变第 11 周（跨学期重设一次） |
 | 数据 | JSON 备份 / CSV 导出，按课程自动携带考勤痕迹；本地 CSV 文件库支持预览、编辑、批量删除 |
 | 留痕 | 所有写操作可查，精确到秒 |
 | 更新 | 应用内检查 / 下载 / 校验 / 安装，支持 GitHub 等公网托管与下载镜像 |
+| 网页版 | 考勤端另有浏览器版（`docs/web/`），与安卓同库同口径，可互相导入导出，学生不必装 App |
 
 ## 安装
 
@@ -29,45 +36,17 @@
 
 ## 在线更新怎么配
 
-应用需要一个「更新源」：一个能公开直链访问的目录，里面放 `version.json` 和 APK。
+应用需要一个「更新源」：一个能被公开直链访问的目录，里面放 `version.json` 与它指向的 APK。
+`version.json` 记录版本号、`apkUrl`（APK 直链）、`sizeBytes` 与 `sha256`，应用靠后两者校验完整性。
 
-以 GitHub 为例（仓库需 **public**）：
+GitHub 仓库（需 **public**）可以直接当更新源，也可以用 Gitee / 阿里云 OSS / 腾讯云 COS，
+只要清单和 APK 都能被公开直链访问。
 
-1. `version.json` 放仓库根目录
-2. APK 上传到 Releases
-3. `version.json` 里的 `apkUrl` 写 Release 直链
-   `https://github.com/<账号>/<仓库>/releases/latest/download/KaoQin-<版本>-release.apk`
-4. 应用内「管理 → 软件更新」填更新源：
-   - `https://raw.githubusercontent.com/<账号>/<仓库>/main`
-   - `https://<账号>.github.io/<仓库>`（需开启 Pages）
-   - `https://cdn.jsdelivr.net/gh/<账号>/<仓库>@main`（国内通常更快）
+应用内「管理 → 软件更新」填更新源地址，三种写法任选：
 
-也可以用 Gitee / 阿里云 OSS / 腾讯云 COS，只要两个文件都能被公开直链访问。
-
-### 发布一个新版本
-
-```bash
-# 1) 改 app/build.gradle.kts 的 versionCode / versionName，然后构建 release
-JAVA_HOME="C:/Program Files/Java/jdk-17" \
-  "C:/android-tools/gradle-8.7/bin/gradle.bat" :app:assembleRelease --offline
-
-# 2) 写更新说明并生成清单（自动算 sizeBytes + sha256，生成 Release 直链版 version.json）
-python build-tools/publish_update.py --github LinshaoBili/kaoqin --notes "修复：xxx"
-
-# 3) 一条命令发布：建 tag + Release、上传 APK、提交 version.json、回读校验
-set GITHUB_TOKEN=github_pat_xxx
-python build-tools/publish_release.py --repo LinshaoBili/kaoqin
-```
-
-脚本会自己处理这些情况：**空仓库**先落首个提交（否则建 tag 会 422）、Release 已存在则更新正文、
-同名 asset 已存在则跳过（`--clobber` 覆盖）、同版本清单里已有的 `notes` 不会被清空。
-其他开关：`--dry-run` 只看动作、`--draft` 建草稿、`--no-push` 只生成本地清单、
-`--no-docs` 不同步 README/CHANGELOG。
-
-发布完成会自证三件事：清单里的 `sha256` 与 APK 一致、`raw.githubusercontent.com` 能读到清单、
-`releases/latest/download/<asset>` 能下载且大小相符——三项全过才算发完。
-
-`publish_update.py --check` 可随时校验「清单 vs APK」是否一致。
+- `https://raw.githubusercontent.com/<账号>/<仓库>/main`
+- `https://<账号>.github.io/<仓库>`（需开启 Pages）
+- `https://cdn.jsdelivr.net/gh/<账号>/<仓库>@main`（国内通常更快）
 
 ## 构建
 
@@ -75,10 +54,13 @@ python build-tools/publish_release.py --repo LinshaoBili/kaoqin
 
 ```bash
 JAVA_HOME="C:/Program Files/Java/jdk-17" \
-  "C:/android-tools/gradle-8.7/bin/gradle.bat" :app:assembleDebug :app:assembleRelease --offline
+  "C:/android-tools/gradle-8.7/bin/gradle.bat" \
+  :app:assembleDebug :app:assembleRelease \
+  :student:assembleDebug :student:assembleRelease --offline
 ```
 
-产物在 `app/build/outputs/apk/`，交付副本在 `deliver/KaoQin-<版本>-{debug,release}.apk`。
+产物在 `app|student/build/outputs/apk/`，交付副本在 `deliver/`：
+`KaoQin-<版本>-{debug,release}.apk`（考勤端）与 `KaoQinStudent-<版本>-{debug,release}.apk`（学生端）。
 
 ## 数据安全
 
@@ -93,11 +75,16 @@ JAVA_HOME="C:/Program Files/Java/jdk-17" \
 
 ```
 app/src/main/java/com/kaoqin/app/
-├── data/          # Room 实体、仓库、纯逻辑（时长/统计/匹配/更新规则）
+├── data/          # Room 实体、仓库、纯逻辑（半节判定/时长/统计/匹配/更新规则）
 ├── ui/screens/    # 页面
 ├── ui/viewmodel/  # 状态与用例
 └── ui/components/ # 通用组件
+student/           # 学生端 APK（只显示考勤码）
+shared/src/        # 两端共用：考勤码生成/解码、绑定容器、更新客户端、扫码
+docs/              # 学生端网页版（docs/）与考勤网页版（docs/web/）
+deliver/           # 交付副本（两端 debug + release）
 build-tools/       # 验证脚本与发布工具（Python）
+offline-repo/      # 离线依赖仓库
 ```
 
 ## 扫码点名（0.1.0 起）
@@ -140,14 +127,6 @@ build-tools/       # 验证脚本与发布工具（Python）
 
 两端容器**逐字节兼容**（`shared/src/BindCodec.kt` ↔ `docs/bind-store.js`），
 `build-tools/_device/gen_bind_vectors.js` 生成、`BindJvmCheck.java` 解开，双向验证。
-
-## 一次发布两个包
-
-`python build-tools/release_new.py --notes "..."` 会：改两端版本号 → 构建 4 个 APK →
-生成两份清单（`version.json` / `student-version.json`）→ 全量验证 → 建 Release 传两个包 → 回读校验。
-
-网页版单独发布：`python build-tools/publish_web.py --repo LinshaoBili/kaoqin`
-（Pages 需在仓库 settings/pages 里选 `main` + `/docs` 开启一次）。
 
 ## 许可
 

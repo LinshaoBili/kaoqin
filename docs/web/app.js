@@ -34,7 +34,27 @@
     return KQ.blankDb();
   }
   var DB = load();
+  var saveTimer = null;
+  /**
+   * 落盘。默认走 250ms 防抖。
+   *
+   * 为什么：点名页每点一下状态都会 save()，而整库 JSON 序列化在「40 人 × 100 节 × 两半」
+   * 这个量级（约 8000 行、1.5MB）是 10~30ms/次；连点十几下就是几百毫秒的白卡。
+   * 防抖后一次连续操作只写一次盘，数据在内存里始终是最新的。
+   *
+   * 代价：写盘不是同步的，所以
+   *   - 页面隐藏/关闭（pagehide / visibilitychange）必须强制 flush，否则切走 App 会丢最后几下；
+   *   - 导入、清空这类「写完就要跳走」的动作走 saveNow()；
+   *   - 自动化测试读 localStorage 前调 window.__kqFlush()。
+   */
   function save() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () { saveTimer = null; saveNow(); }, 250);
+  }
+
+  /** 立即落盘（关键路径与页面离开时用） */
+  function saveNow() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     try { localStorage.setItem(KEY, JSON.stringify(DB)); }
     catch (e) { toast('保存失败：本机存储可能已满，请到「设置」导出备份后清理'); }
   }
@@ -49,11 +69,12 @@
     if (!s.weekAnchorMonday) {
       s.weekAnchorMonday = KQ.mondayOfDate(nowStr);
       s.weekAnchorValue = Math.max(1, Math.min(KQ.MAX_WEEK, +s.currentWeek || 1));
-      save();
+      // 锚点迁移是「一次性且必须留下」的写入，不能等防抖：否则用户开完就关，下次又从头推一遍
+      saveNow();
       return false;
     }
     var w = KQ.resolveWeek(s.weekAnchorValue, s.weekAnchorMonday, nowStr);
-    if (w !== s.currentWeek) { s.currentWeek = w; save(); return true; }
+    if (w !== s.currentWeek) { s.currentWeek = w; saveNow(); return true; }
     return false;
   }
   syncWeek();
@@ -120,6 +141,8 @@
 
   // ============================================================ 编辑器状态
   var editor = null;
+  /** 点名页当前渲染上下文（学生列表与黑白名单），行级更新要用 */
+  var rollState = null;
 
   /** 每个「节」一份标记：marks[1] = 第一节，marks[2] = 第二节（连堂课才有第二份） */
   function periodMarks(p) {
@@ -637,15 +660,7 @@
       '<button class="' + (editor.half === 2 ? 'on' : '') + '" data-act="half" data-v="2">下半节</button>' +
       '</div>';
 
-    var counts = {};
-    KQ.STATUS_FILTERS.forEach(function (f) {
-      counts[f.key] = students.filter(function (s) { return KQ.matchesStatusFilter(f.key, filterStatusOf(s.id)); }).length;
-    });
-    h += '<div class="chips" style="margin-top:10px">' +
-      KQ.STATUS_FILTERS.map(function (f) {
-        return '<span class="chip' + (editor.statusFilter === f.key ? ' on' : '') + '" data-s="' + f.key + '" ' +
-          'data-act="filter" data-v="' + f.key + '">' + f.label + ' ' + counts[f.key] + '</span>';
-      }).join('') + '</div>';
+    h += '<div class="chips" style="margin-top:10px" id="rchips">' + rollChipsHtml(students) + '</div>';
 
     h += '<div class="row" style="margin-top:10px"><div class="grow small muted">共 ' + students.length +
       ' 人' + (hiddenCount > 0 ? ' · 已隐藏 ' + hiddenCount + ' 人' : '') + ' · 默认缺勤，未标记即按缺勤保存</div>' +
@@ -660,52 +675,103 @@
       h += '<div class="empty">当前筛选「' + esc(KQ.filterLabel(editor.statusFilter)) + '」没有学生<br>切到「全部」可查看完整名单</div>';
     }
 
-    h += '<div class="list">';
-    shown.forEach(function (s) {
-      var m = markOf(s.id);
-      var secEff = KQ.resolveSecond(m.first, m.second);
-      var lv = KQ.activeLeave(DB.leaveNotes, s.id, editor.date);
-      h += '<div class="item" style="cursor:default">' +
-        '<div class="row"><div class="grow"><span class="t">' + esc(s.name) + '</span>' +
-        '<span class="m" style="margin-left:8px">' + esc(s.studentNo) + '</span></div>' +
-        (picked.blackIds[s.id] ? '<span class="badge LEAVE">黑</span>' : '') +
-        (picked.whiteIds[s.id] ? '<span class="badge PRESENT">白</span>' : '') +
-        '<span class="badge ' + (secEff ? esc(secEff) : 'ABSENT') + '">' + esc(label(m.first)) + ' / ' +
-        (secEff ? esc(label(secEff)) : '不记录') + '</span></div>' +
-        (lv ? '<div class="m" style="color:var(--blue)">假条：' + esc(label(lv.status)) + ' · ' + esc(KQ.leaveSpanText(lv)) + '</div>' : '') +
-        (function () {
-          // 当前半节自己的签到时刻：下半节显式设置过才有独立时刻
-          var shown = editor.half === 2 ? m.secondCheckIn : m.checkIn;
-          return shown ? '<div class="m">签到 ' + esc(shown) + '</div>' : '';
-        })() +
-        '<div class="chips" style="margin-top:8px">';
-
-      if (editor.half === 1) {
-        MAIN.forEach(function (k) {
-          h += '<span class="chip' + (m.first === k ? ' on' : '') + '" data-s="' + k + '" data-act="setFirst" data-id="' + s.id + '" data-v="' + k + '">' + label(k) + '</span>';
-        });
-        h += '<span class="chip' + (isLeave(m.first) ? ' on' : '') + '" data-s="SICK_LEAVE" data-act="pickLeave" data-id="' + s.id + '">' +
-          (isLeave(m.first) ? label(m.first) : '请假') + '</span>';
-      } else {
-        h += '<span class="chip mute' + (m.second === 'INHERIT' ? ' on' : '') + '" data-act="setSecond" data-id="' + s.id + '" data-v="INHERIT">跟随上半节</span>' +
-          '<span class="chip mute' + (m.second === 'NOT_RECORDED' ? ' on' : '') + '" data-act="setSecond" data-id="' + s.id + '" data-v="NOT_RECORDED">不记录</span>';
-        MAIN.filter(function (k) { return k !== 'EARLY_LEAVE'; }).forEach(function (k) {
-          var on = m.second !== 'INHERIT' && m.second !== 'NOT_RECORDED' && m.second === k;
-          h += '<span class="chip' + (on ? ' on' : '') + '" data-s="' + k + '" data-act="setSecond" data-id="' + s.id + '" data-v="' + k + '">' + label(k) + '</span>';
-        });
-      }
-      h += '</div>';
-      if (editor.half === 2) {
-        h += '<p class="tiny muted" style="margin:7px 0 0">' +
-          (m.first === 'EARLY_LEAVE' ? '上半节早退 → 下半节默认不记录' :
-            m.second === 'INHERIT' ? '继承上半节：迟到按已到、早退不记录' : '已单独设置下半节') + '</p>';
-      }
-      h += '</div>';
-    });
+    h += '<div class="list" id="rlist">';
+    shown.forEach(function (s) { h += rosterRowHtml(s, picked); });
+    h += '</div>';
+    rollState = { students: students, picked: picked };
     h += '</div>';
 
     h += '<div style="margin-top:12px"><button class="btn" data-act="saveEditor">' +
       (editor.sessionId ? '保存修改' : '保存本次考勤') + '</button></div>';
+    return h;
+  }
+
+  /** 顶部「按状态筛选」的 chip（带人数）。行级更新后只需重算这一段，不必整页重绘 */
+  function rollChipsHtml(students) {
+    var counts = {};
+    KQ.STATUS_FILTERS.forEach(function (f) {
+      counts[f.key] = students.filter(function (s) { return KQ.matchesStatusFilter(f.key, filterStatusOf(s.id)); }).length;
+    });
+    return KQ.STATUS_FILTERS.map(function (f) {
+      return '<span class="chip' + (editor.statusFilter === f.key ? ' on' : '') + '" data-s="' + f.key + '" ' +
+        'data-act="filter" data-v="' + f.key + '">' + f.label + ' ' + counts[f.key] + '</span>';
+    }).join('');
+  }
+
+  /**
+   * 单个学生行。点名页一屏几十行，行级更新（patchRollRow）复用同一份模板，
+   * 避免「模板两份、改一处忘另一处」。
+   */
+  /**
+   * 只重绘一行。
+   *
+   * 点名页一屏几十行，点一下状态其实只影响：这一行的徽标/签到时刻、顶部的人数 chip。
+   * 整页 innerHTML 换掉会丢掉滚动位置、也会把几十行重新拼一遍（还会让输入焦点跳走）。
+   *
+   * 结构真的变了（筛选后该行不该出现、或不在点名页）时返回 false，由调用方回退到 render()。
+   */
+  function patchRollRow(sid) {
+    if (!rollState || route.name !== 'rollcall') return false;
+    var list = document.getElementById('rlist');
+    if (!list) return false;
+    var s = null;
+    for (var i = 0; i < rollState.students.length; i++) {
+      if (rollState.students[i].id === sid) { s = rollState.students[i]; break; }
+    }
+    if (!s) return false;
+    if (!KQ.matchesStatusFilter(editor.statusFilter, filterStatusOf(sid))) return false;
+    var el = list.querySelector('[data-sid="' + sid + '"]');
+    // parentNode 检查不是多余：DOM 桩、以及行刚被移除的瞬间都可能拿不到
+    if (!el || !el.parentNode) return false;
+    var box = document.createElement('div');
+    box.innerHTML = rosterRowHtml(s, rollState.picked);
+    if (!box.firstChild) return false;
+    el.parentNode.replaceChild(box.firstChild, el);
+    var chips = document.getElementById('rchips');
+    if (chips) chips.innerHTML = rollChipsHtml(rollState.students);
+    return true;
+  }
+
+  function rosterRowHtml(s, picked) {
+    var h = '<div class="item" data-sid="' + s.id + '" style="cursor:default">';
+    var m = markOf(s.id);
+    var secEff = KQ.resolveSecond(m.first, m.second);
+    var lv = KQ.activeLeave(DB.leaveNotes, s.id, editor.date);
+    h += '<div class="row"><div class="grow"><span class="t">' + esc(s.name) + '</span>' +
+      '<span class="m" style="margin-left:8px">' + esc(s.studentNo) + '</span></div>' +
+      (picked.blackIds[s.id] ? '<span class="badge LEAVE">黑</span>' : '') +
+      (picked.whiteIds[s.id] ? '<span class="badge PRESENT">白</span>' : '') +
+      '<span class="badge ' + (secEff ? esc(secEff) : 'ABSENT') + '">' + esc(label(m.first)) + ' / ' +
+      (secEff ? esc(label(secEff)) : '不记录') + '</span></div>' +
+      (lv ? '<div class="m" style="color:var(--blue)">假条：' + esc(label(lv.status)) + ' · ' + esc(KQ.leaveSpanText(lv)) + '</div>' : '') +
+      (function () {
+        // 当前半节自己的签到时刻：下半节显式设置过才有独立时刻
+        var shown = editor.half === 2 ? m.secondCheckIn : m.checkIn;
+        return shown ? '<div class="m">签到 ' + esc(shown) + '</div>' : '';
+      })() +
+      '<div class="chips" style="margin-top:8px">';
+
+    if (editor.half === 1) {
+      MAIN.forEach(function (k) {
+        h += '<span class="chip' + (m.first === k ? ' on' : '') + '" data-s="' + k + '" data-act="setFirst" data-id="' + s.id + '" data-v="' + k + '">' + label(k) + '</span>';
+      });
+      h += '<span class="chip' + (isLeave(m.first) ? ' on' : '') + '" data-s="SICK_LEAVE" data-act="pickLeave" data-id="' + s.id + '">' +
+        (isLeave(m.first) ? label(m.first) : '请假') + '</span>';
+    } else {
+      h += '<span class="chip mute' + (m.second === 'INHERIT' ? ' on' : '') + '" data-act="setSecond" data-id="' + s.id + '" data-v="INHERIT">跟随上半节</span>' +
+        '<span class="chip mute' + (m.second === 'NOT_RECORDED' ? ' on' : '') + '" data-act="setSecond" data-id="' + s.id + '" data-v="NOT_RECORDED">不记录</span>';
+      MAIN.filter(function (k) { return k !== 'EARLY_LEAVE'; }).forEach(function (k) {
+        var on = m.second !== 'INHERIT' && m.second !== 'NOT_RECORDED' && m.second === k;
+        h += '<span class="chip' + (on ? ' on' : '') + '" data-s="' + k + '" data-act="setSecond" data-id="' + s.id + '" data-v="' + k + '">' + label(k) + '</span>';
+      });
+    }
+    h += '</div>';
+    if (editor.half === 2) {
+      h += '<p class="tiny muted" style="margin:7px 0 0">' +
+        (m.first === 'EARLY_LEAVE' ? '上半节早退 → 下半节默认不记录' :
+          m.second === 'INHERIT' ? '继承上半节：迟到按已到、早退不记录' : '已单独设置下半节') + '</p>';
+    }
+    h += '</div>';
     return h;
   }
 
@@ -1287,7 +1353,10 @@
         else if (m.second === 'NOT_RECORDED') m.second = 'INHERIT';
         syncFirstTimes(m, v);
         if (m.second === 'NOT_RECORDED') m.secondCheckIn = '';
-        render(); break;
+        save();
+        // 只换这一行：整页重绘会丢滚动位置，也会把几十行重新拼一遍
+        if (!patchRollRow(+id)) render();
+        break;
       }
       case 'setSecond': {
         var ms = markOf(id);
@@ -1300,7 +1369,9 @@
           ms.first = ap.first; ms.second = ap.second;
           syncSecondTimes(ms, true);
         }
-        render(); break;
+        save();
+        if (!patchRollRow(+id)) render();
+        break;
       }
       case 'toggleDouble': {
         editor.doublePeriod = !editor.doublePeriod;
@@ -1321,7 +1392,10 @@
         var m2 = markOf(id); m2.first = v; m2.byLeave = false;
         if (m2.second === 'NOT_RECORDED') m2.second = 'INHERIT';
         syncFirstTimes(m2, v);
-        closeSheet(); render(); break;
+        save();
+        closeSheet();
+        if (!patchRollRow(+id)) render();
+        break;
       }
       case 'saveEditor': saveEditor(); break;
       case 'delSession': deleteSession(+id); break;
@@ -1744,9 +1818,16 @@
   $('#mask').addEventListener('click', function (e) { if (e.target === $('#mask')) closeSheet(); });
   // 从后台切回来时重算周次：网页版常驻标签页，跨过周一不会重新加载页面
   window.addEventListener('focus', function () { if (syncWeek()) render(); });
+  // 离开页面/切后台必须把防抖中的写盘补上：否则「点完状态立刻切走」会丢最后几下
+  window.addEventListener('pagehide', saveNow);
+  window.addEventListener('beforeunload', saveNow);
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && syncWeek()) render();
+    if (document.hidden) { saveNow(); return; }
+    if (syncWeek()) render();
   });
+
+  // 自动化测试用：读 localStorage 之前先 flush，等价于「用户切走页面」
+  window.__kqFlush = saveNow;
 
   route = parseHash();
   render();

@@ -13,7 +13,7 @@
  *
  * 换版本时改下面的 CACHE 常量（发布脚本会自动写成本次版本号）。
  */
-const CACHE = 'kaoqin-v0.4.0';
+const CACHE = 'kaoqin-v0.4.1';
 
 const ASSETS = [
   './',
